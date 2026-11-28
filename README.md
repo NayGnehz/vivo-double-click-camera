@@ -27,3 +27,8 @@
 ## 源码和历史版本
 
 3.0 的 Android 清单、快捷活动和主题位于仓库的 `controller/`，应用图标复用 `experiments/standalone-controller/res/` 下的资源。1.0 独立监听核心和 2.x 旧控制器的说明仍随历史版本提供。[历史发布](https://github.com/NayGnehz/vivo-double-click-camera/releases)
+
+## 参考与致谢
+
+- ColorGoogle 启发了 3.0 的设计思路，沿用系统原有的双击钱包手势来打开相机。[ColorGoogle](https://github.com/joeyandu/ColorGoogle)
+- Double Power Key 提供了 vivo 钱包快捷 Intent 和清单声明的参考。本项目自行实现了接收系统快捷请求并打开安全相机的 Activity。[Double Power Key](https://github.com/dima2220/VivoWalletToMirPay)
