@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="local.vivodoubleclick.controller" android:versionCode="20" android:versionName="3.0">
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="36" />
+    <queries>
+        <intent>
+            <action android:name="vivo.intent.action.NFC_BUS_SWINGSPLASH" />
+            <category android:name="android.intent.category.DEFAULT" />
+        </intent>
+    </queries>
+    <application android:allowBackup="false" android:label="Vivo 双击相机"
+        android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round">
+        <meta-data android:name="com.vivo.wallet.support.typeswing" android:value="true" />
+        <meta-data android:name="com.vivo.wallet.nfc.SupportDoubleClick" android:value="true" />
+        <meta-data android:name="com.vivo.wallet.nfc.CommonSupportDoubleClick" android:value="true" />
+        <meta-data android:name="com.vivo.wallet.nfc.supportVersion" android:value="2" />
+        <meta-data android:name="com.vivo.pay.nfc.supportVersion" android:value="1" />
+        <activity android:name=".shortcut.ShortcutActivity" android:exported="true" android:directBootAware="true"
+            android:taskAffinity="local.vivodoubleclick.controller.shortcut" android:excludeFromRecents="true"
+            android:autoRemoveFromRecents="true" android:theme="@style/ShortcutTheme">
+            <intent-filter>
+                <action android:name="vivo.intent.action.NFC_BUS_SWINGSPLASH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="com.vivo.wallet.support.typeswing" android:value="true" />
+            <meta-data android:name="com.vivo.wallet.nfc.SupportDoubleClick" android:value="true" />
+            <meta-data android:name="com.vivo.wallet.nfc.CommonSupportDoubleClick" android:value="true" />
+            <meta-data android:name="com.vivo.wallet.nfc.supportVersion" android:value="2" />
+            <meta-data android:name="com.vivo.pay.nfc.supportVersion" android:value="1" />
+        </activity>
+    </application>
+</manifest>
