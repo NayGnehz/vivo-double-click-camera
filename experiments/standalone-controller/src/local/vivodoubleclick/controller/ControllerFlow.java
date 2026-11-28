@@ -32,6 +32,7 @@ final class ControllerFlow {
             if (gateway.successful(result) && gateway.running(result)) {
                 progress.update("usb");
                 gateway.ensureUsb();
+                cancellation.check();
                 progress.update("cleanup");
                 gateway.closeWireless();
                 cancellation.check();

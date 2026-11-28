@@ -21,7 +21,7 @@ public final class RecoveryJobService extends JobService {
         void cancel() { ticket.cancel(); if (future != null) future.cancel(true); AutomaticRecovery.GATE.release(ticket); }
     }
     @Override public boolean onStartJob(JobParameters parameters) {
-        if (PairingSession.isActive() || !RecoveryScheduler.needed(this)) return false;
+        if (PairingSession.isActive() || !PairingSession.isServiceConnected() || !RecoveryScheduler.needed(this)) return false;
         RecoveryGate.Ticket ticket = AutomaticRecovery.GATE.claim();
         if (ticket == null) return false;
         Attempt attempt = new Attempt(parameters, ticket);

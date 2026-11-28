@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -25,7 +26,6 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Switch;
 import org.json.JSONObject;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
@@ -36,13 +36,15 @@ public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final List<Button> operations = new ArrayList<>();
-    private LocalAdbManager manager;
     private TextView connection;
     private TextView state;
     private TextView stateMessage;
+    private TextView restoreStatus;
+    private Button assistantSettings;
     private TextView pairingMessage;
     private TextView permissionStatus;
     private TextView detail;
+    private String manualDetail = "";
     private LinearLayout settingsPanel;
     private Button settingsToggle;
     private Button autoPairButton;
@@ -51,7 +53,7 @@ public final class MainActivity extends Activity {
     private EditText connectPort;
     private Switch recoverySwitch;
     private final Runnable autoClose = () -> {
-        if (!this.destroyed && this.resumed && !this.busy && !pairingActive()) finishAndRemoveTask();
+        if (!this.destroyed && this.resumed && !this.busy && !pairingActive()) finish();
     };
     private boolean busy;
     private boolean manualPairing;
@@ -62,11 +64,12 @@ public final class MainActivity extends Activity {
         if (!destroyed) { updateConnection(); refreshIfNeeded(); }
     };
     private final SharedPreferences.OnSharedPreferenceChangeListener preferenceListener = (prefs, key) -> {
-        if ("restore_update".equals(key)) handler.post(() -> {
-            if (destroyed || busy || pairingActive()) return;
-            detail.setText(preferences.getString("restore_message", "暂无记录。"));
-            if (preferences.getBoolean("restore_ok", false) && RecoveryScheduler.recentlyVerified(this)) renderRecovered();
-            else refreshIfNeeded();
+        if ("restore_update".equals(key) || "restore_prerequisite_update".equals(key)) handler.post(() -> {
+            if (destroyed || !resumed) return;
+            updateRestoreStatus();
+            if (detail.getVisibility() == View.VISIBLE) updateRunningLog();
+            if ("restore_update".equals(key) && !busy && !pairingActive()
+                    && preferences.getBoolean("restore_ok", false) && RecoveryScheduler.recentlyVerified(this)) renderRecovered();
         });
         if (key != null && (key.startsWith("pair_") || "paired".equals(key))) {
             handler.removeCallbacks(pairingUpdate);
@@ -100,7 +103,12 @@ public final class MainActivity extends Activity {
         state.setPadding(0, dp(20), 0, dp(4));
         state.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         stateMessage = text(panel, "启动后，双击电源键打开相机。", 16);
-        stateMessage.setPadding(0, 0, 0, dp(18));
+        stateMessage.setPadding(0, 0, 0, dp(8));
+        restoreStatus = text(panel, "", 14);
+        restoreStatus.setTextColor(Color.DKGRAY);
+        restoreStatus.setPadding(0, 0, 0, dp(10));
+        assistantSettings = button(panel, "打开系统无障碍设置", v -> openAccessibilitySettings());
+        operations.add(assistantSettings);
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         panel.addView(actions);
@@ -129,10 +137,6 @@ public final class MainActivity extends Activity {
             RecoveryScheduler.setEnabled(this, enabled);
             updateConnection();
         });
-        operations.add(button(settingsPanel, "自动恢复权限", v -> {
-            try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
-            catch (ActivityNotFoundException | SecurityException unavailable) { showSettingsHint(); }
-        }));
         text(settingsPanel, "请允许应用自启动，并保持恢复助手开启。助手仅在配对和网络授权时读取窗口。", 14);
         permissionStatus = text(settingsPanel, "", 14);
         advancedToggle = button(settingsPanel, "故障排查  ▾", v -> {
@@ -161,10 +165,13 @@ public final class MainActivity extends Activity {
         advancedPanel.addView(connectPort);
         text(advancedPanel, "连接端口通常留空。配对码窗口中的端口不能用于连接。", 14);
         text(advancedPanel, "检查实时状态需要临时开启无线调试。检查正常后会关闭无线调试，保留 USB 调试。", 14);
-        detail = text(advancedPanel, preferences.getString("restore_message", "暂无记录。"), 13);
+        detail = text(advancedPanel, "", 13);
         detail.setTextIsSelectable(true);
         detail.setVisibility(View.GONE);
-        button(advancedPanel, "查看运行记录", v -> detail.setVisibility(detail.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+        button(advancedPanel, "查看运行记录", v -> {
+            updateRunningLog();
+            detail.setVisibility(detail.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+        });
         setContentView(scroll);
         if (Build.VERSION.SDK_INT >= 33) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::closeControlInterface);
@@ -196,11 +203,21 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setMessage("请在系统设置中打开“开发者选项 → 无线调试”。")
                 .setPositiveButton("知道了", null).show();
     }
+    private void openAccessibilitySettings() {
+        handler.removeCallbacks(autoClose);
+        try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); }
+        catch (ActivityNotFoundException | SecurityException unavailable) {
+            new AlertDialog.Builder(this).setMessage("请打开系统的无障碍设置，找到“双击相机：自动恢复助手”。")
+                    .setPositiveButton("知道了", null).show();
+        }
+    }
 
     private void showAutoPairing() {
         if (busy || pairingActive()) return;
-        new AlertDialog.Builder(this).setTitle("自动完成首次配对")
-                .setMessage("首次需要在无障碍设置中开启“双击相机：自动恢复助手”。助手会跳转无线调试；请您开启无线调试，助手会尝试仅允许本次网络调试。\n\n之后自动打开配对码窗口、完成配对，无需分屏或填写端口。完成后助手回到待机，不拦截按键，不持续扫描窗口。")
+        boolean paired = preferences.getBoolean("paired", false);
+        new AlertDialog.Builder(this).setTitle(paired ? "重新配对本机无线调试" : "自动完成首次配对")
+                .setMessage((paired ? "系统接受配对后会保存新的本机调试身份，并重新开放自动恢复重试。\n\n" : "")
+                        + "首次需要在无障碍设置中开启“双击相机：自动恢复助手”。助手会跳转无线调试；请您开启无线调试，助手会尝试仅允许本次网络调试。\n\n之后自动打开配对码窗口、完成配对，无需分屏或填写端口。完成后助手回到待机，不拦截按键，不持续扫描窗口。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("开始", (dialog, which) -> {
                     PairingSession.begin(getApplicationContext());
@@ -232,33 +249,32 @@ public final class MainActivity extends Activity {
             code.setText("");
             dialog.dismiss();
             manualPairing = true;
+            RecoveryScheduler.beginManualAction(this, "pair");
             setBusy(true); updateConnection();
             worker.execute(() -> {
                 try {
-                    LocalAdbManager adb = getManager();
-                    if (!adb.pairLocal(pairingPort, pairingCode)) throw new IOException("Pairing was not accepted");
-                    preferences.edit().putBoolean("paired", true).putString("pair_status", "success")
+                    Context app = getApplicationContext();
+                    IdentityStore.Identity identity = ControllerRuntime.pair(app, pairingPort, pairingCode, () -> {
+                        if (destroyed) throw new InterruptedException("Pairing cancelled");
+                    });
+                    IdentityStore.savePaired(app, identity);
+                    SharedPreferences.Editor update = preferences.edit().putBoolean("paired", true).putString("pair_status", "success")
                             .putString("pair_message", "配对成功，可直接使用上方启停按钮。")
-                            .putLong("pair_update", System.currentTimeMillis()).commit();
+                            .putLong("pair_update", System.currentTimeMillis());
+                    RecoveryScheduler.resetPairingRetries(update);
+                    update.apply();
+                } catch (Exception error) {
+                    Log.w(TAG, "Manual pairing failed: " + error.getClass().getSimpleName());
+                    preferences.edit().putString("pair_status", "failed")
+                            .putString("pair_message", "本次配对未完成，请确认配对窗口仍打开、端口和配对码正确。")
+                            .putLong("pair_update", System.currentTimeMillis()).apply();
+                } finally {
+                    AutomaticRecovery.GATE.endForeground();
                     handler.post(() -> {
                         if (destroyed) return;
                         manualPairing = false;
                         setBusy(false); updateConnection(); refreshIfNeeded();
-                    });
-                } catch (Exception error) {
-                    Log.e(TAG, "Manual pairing failed", error);
-                    handler.post(() -> {
-                        if (destroyed) return;
-                        manualPairing = false;
-                        preferences.edit().putString("pair_status", "failed")
-                                .putString("pair_message", "本次配对未完成，请确认配对窗口仍打开、端口和配对码正确。")
-                                .putLong("pair_update", System.currentTimeMillis()).apply();
-                        setBusy(false); updateConnection();
-                        setSettingsExpanded(true);
-            advancedPanel.setVisibility(View.VISIBLE);
-            advancedToggle.setText("故障排查  ▴");
-            detail.setText(error.getClass().getSimpleName() + ": " + error.getMessage());
-                        detail.setVisibility(View.VISIBLE);
+                        if ("failed".equals(preferences.getString("pair_status", ""))) setSettingsExpanded(true);
                     });
                 }
             });
@@ -274,18 +290,13 @@ public final class MainActivity extends Activity {
         return port;
     }
 
-    private LocalAdbManager getManager() throws Exception {
-        if (manager == null) manager = new LocalAdbManager(getApplicationContext());
-        return manager;
-    }
-
     private void closeControlInterface() {
         if (busy || pairingActive()) return;
         setBusy(true);
         worker.execute(() -> {
             try {
                 ControllerRuntime.closeInterface(getApplicationContext());
-                handler.post(() -> { if (!destroyed) finishAndRemoveTask(); });
+                handler.post(() -> { if (!destroyed) finish(); });
             } catch (Exception error) {
                 handler.post(() -> {
                     if (destroyed) return;
@@ -305,19 +316,27 @@ public final class MainActivity extends Activity {
         final int port;
         try { port = parsePort(connectPort.getText().toString(), true); }
         catch (IllegalArgumentException error) { setSettingsExpanded(true); connectPort.setError("连接端口应为 1–65535，也可以留空"); return; }
-        RecoveryScheduler.manualAction(this, action);
+        boolean manualChange = !"status".equals(action);
+        if (manualChange) RecoveryScheduler.beginManualAction(this, action);
         setBusy(true);
+        updateRestoreStatus();
         showUnknown("start".equals(action) ? "正在启动…" : "stop".equals(action) ? "正在停止…" : "正在查询状态…");
         worker.execute(() -> {
+            String[] phase = {"connect"};
             try {
                 JSONObject result = ControllerRuntime.execute(getApplicationContext(), action, port, () -> {
                     if (Thread.currentThread().isInterrupted()) throw new InterruptedException("Controller action interrupted");
+                }, step -> {
+                    phase[0] = step;
+                    handler.post(() -> { if (!destroyed && busy) stateMessage.setText(RecoveryPolicy.phaseMessage(step)); });
                 });
                 if (result.optBoolean("ok") && "RUNNING".equals(result.optString("state"))) RecoveryScheduler.success(this);
-                if ("STOPPED".equals(result.optString("state"))) RecoveryScheduler.stopped(this);
-                handler.post(() -> { if (!destroyed) render(result); });
+                if ("stop".equals(action) && "STOPPED".equals(result.optString("state"))) RecoveryScheduler.stopped(this);
+                handler.post(() -> { if (!destroyed) render(result, false); });
             } catch (Exception error) {
-                reportError("操作未完成。请检查 Wi-Fi 与调试授权，详情见设置。", error);
+                reportError(ControllerRuntime.failureMessage(error, phase[0]), error);
+            } finally {
+                if (manualChange) AutomaticRecovery.GATE.endForeground();
             }
         });
     }
@@ -325,11 +344,11 @@ public final class MainActivity extends Activity {
     private void renderRecovered() {
         try {
             render(new JSONObject().put("ok", true).put("state", "RUNNING")
-                    .put("message", "已确认运行，无线调试已关闭，USB 调试保留。").put("log", ""));
+                    .put("message", "已确认运行，无线调试已关闭，USB 调试保留。").put("log", ""), true);
         } catch (org.json.JSONException impossible) { throw new IllegalStateException(impossible); }
     }
 
-    private void render(JSONObject result) {
+    private void render(JSONObject result, boolean automatic) {
         setBusy(false); updateConnection();
         String actual = result.optString("state", "UNKNOWN");
         boolean running = "RUNNING".equals(actual);
@@ -341,11 +360,12 @@ public final class MainActivity extends Activity {
             if (!result.optBoolean("ok")) stateMessage.append("\n本次操作未完成，当前状态已重新确认。");
         } else showSavedState("本次检查未完成，请在设置中查看详情。");
         if (!result.optBoolean("ok")) setSettingsExpanded(true);
-        detail.setText(result.optString("message") + "\n\n" + result.optString("log"));
+        if (!automatic) manualDetail = (result.optString("message") + "\n" + result.optString("log")).trim();
+        updateRunningLog();
         if (!result.optBoolean("ok")) detail.setVisibility(View.VISIBLE);
         handler.removeCallbacks(autoClose);
         if (ControllerFlow.shouldClose(result.optBoolean("ok"), running)) {
-            stateMessage.setText("运行正常；无线调试已关闭，USB 调试保留。1 秒后关闭控制界面。");
+            stateMessage.setText("运行正常。无线调试已关闭，USB 调试保留。1 秒后关闭界面。");
             handler.postDelayed(autoClose, ControllerFlow.CLOSE_DELAY_MS);
         }
     }
@@ -359,11 +379,13 @@ public final class MainActivity extends Activity {
         handler.post(() -> {
             if (destroyed) return;
             setBusy(false); updateConnection();
-            showSavedState(message);
+            showUnknown(message);
             setSettingsExpanded(true);
             advancedPanel.setVisibility(View.VISIBLE);
             advancedToggle.setText("故障排查  ▴");
-            detail.setText(error.getClass().getSimpleName() + ": " + error.getMessage()); detail.setVisibility(View.VISIBLE);
+            manualDetail = message;
+            updateRunningLog();
+            detail.setVisibility(View.VISIBLE);
         });
     }
 
@@ -393,8 +415,24 @@ public final class MainActivity extends Activity {
         autoPairButton.setText(paired ? "重新配对" : "首次配对");
         pairingMessage.setVisibility(pairingActive() || "failed".equals(status) ? View.VISIBLE : View.GONE);
         boolean automatic = checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED;
-        permissionStatus.setText(automatic ? (RecoveryScheduler.assistantEnabled(this) ? "自动恢复授权已就绪。" : "调试权限已就绪，请开启自动恢复助手。") : "首次连接前，请手动开启无线调试。");
+        permissionStatus.setText(automatic ? "无线调试控制权限已就绪。" : "请手动开启无线调试，再执行一次启动以申请控制权限。");
+        updateRestoreStatus();
         updateControls();
+    }
+    private void updateRestoreStatus() {
+        restoreStatus.setText("自动恢复 · " + RecoveryScheduler.status(this));
+        boolean needsAssistant = preferences.getBoolean("paired", false) && RecoveryScheduler.enabled(this)
+                && (!RecoveryScheduler.assistantEnabled(this) || !PairingSession.isServiceConnected());
+        assistantSettings.setVisibility(needsAssistant ? View.VISIBLE : View.GONE);
+    }
+    private void updateRunningLog() {
+        String automatic = RecoveryScheduler.latestAttempt(this);
+        String log = automatic.isEmpty() ? "" : "最近一次自动恢复\n" + automatic;
+        if (!manualDetail.isEmpty()) {
+            if (!log.isEmpty()) log += "\n\n";
+            log += "最近一次手动操作\n" + manualDetail;
+        }
+        detail.setText(log.isEmpty() ? "本次开机暂无运行记录。" : log);
     }
     private void showSavedState(String message) {
         ControlStatePolicy.Saved saved = RecoveryScheduler.savedState(this);
@@ -415,14 +453,7 @@ public final class MainActivity extends Activity {
         // Opening the UI is passive: it neither toggles debugging nor starts an
         // authorization session. A saved launch is explicitly labelled as such.
         showSavedState(null);
-        if (RecoveryScheduler.savedState(this) == ControlStatePolicy.Saved.UNKNOWN) {
-            if (RecoveryScheduler.needed(this)) {
-                RecoveryScheduler.schedule(this);
-                stateMessage.setText(preferences.getString("restore_message", "等待 Wi-Fi 自动启动。"));
-            } else if (RecoveryScheduler.enabled(this) && !RecoveryScheduler.assistantEnabled(this)) {
-                stateMessage.setText("自动启动需要开启恢复助手，也可以手动启动。");
-            }
-        }
+        if (RecoveryScheduler.savedState(this) == ControlStatePolicy.Saved.UNKNOWN) RecoveryScheduler.schedule(this);
     }
     @Override public void onBackPressed() { closeControlInterface(); }
     @Override protected void onNewIntent(Intent intent) {
@@ -448,7 +479,6 @@ public final class MainActivity extends Activity {
         destroyed = true;
         if (preferences != null) preferences.unregisterOnSharedPreferenceChangeListener(preferenceListener);
         handler.removeCallbacksAndMessages(null);
-        worker.execute(() -> { if (manager != null) try { manager.close(); } catch (IOException ignored) { } });
         worker.shutdown();
         super.onDestroy();
     }

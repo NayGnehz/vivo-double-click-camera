@@ -56,6 +56,9 @@ public final class RecoveryBehaviorTest {
         check(AccessibilityWorkPolicy.needsWindowEvents(true,false),"pairing activates events temporarily");
         check(AccessibilityWorkPolicy.needsWindowEvents(false,true),"network approval activates events temporarily");
         check(AccessibilityWorkPolicy.needsWindowEvents(true,true),"overlapping work shares event subscription");
+        check((AccessibilityWorkPolicy.eventMask(false, false) & 0x400000) == 0,"idle helper does not subscribe to interactive windows");
+        check((AccessibilityWorkPolicy.eventMask(true, false) & 0x400000) == 0,"pairing alone does not subscribe to interactive windows");
+        check((AccessibilityWorkPolicy.eventMask(false, true) & 0x400000) != 0,"active approval sees interactive window changes");
         check(approval(true,true,true,true,true,false,true,false,false)==WifiApprovalPolicy.Action.ALLOW_ONCE,"temporary allow only");
         check(approval(true,true,true,true,true,true,true,false,false)==WifiApprovalPolicy.Action.UNCHECK_ALWAYS,"uncheck permanent approval first");
         check(approval(true,true,true,true,true,false,true,false,true)==WifiApprovalPolicy.Action.ALLOW_ONCE,"allow only after unchecked readback");
@@ -99,7 +102,7 @@ public final class RecoveryBehaviorTest {
         for (int open=0; open<50; open++) {
             long now=10_000L+open*360_000L;
             check(ControlStatePolicy.saved(10,10,-2,now,6_000)==ControlStatePolicy.Saved.STARTED,"same-boot launch survives reopening");
-            check(AccessibilityWorkPolicy.eventMask(false)!=0,"idle subscription remains valid on every return");
+            check(AccessibilityWorkPolicy.eventMask(false, false)!=0,"idle subscription remains valid on every return");
             check(!AccessibilityWorkPolicy.needsWindowEvents(false,false),"reopening does not scan windows");
         }
         check(ControlStatePolicy.saved(11,10,-2,10000,6000)==ControlStatePolicy.Saved.UNKNOWN,"reboot invalidates saved launch");
@@ -107,9 +110,27 @@ public final class RecoveryBehaviorTest {
         check(ControlStatePolicy.saved(10,10,10,10000,6000)==ControlStatePolicy.Saved.STOPPED,"confirmed stop replaces launch");
         check(ControlStatePolicy.saved(10,10,-2,1000,6000)==ControlStatePolicy.Saved.UNKNOWN,"invalid elapsed time rejected");
         check(ControlStatePolicy.saved(10,10,-2,10000,0)==ControlStatePolicy.Saved.UNKNOWN,"no verification cannot claim launch");
-        check((AccessibilityWorkPolicy.eventMask(false)&0x800)==0,"idle excludes content-change events");
-        check((AccessibilityWorkPolicy.eventMask(true)&0x800)!=0,"active authorization receives content updates");
+        check((AccessibilityWorkPolicy.eventMask(false, false)&0x800)==0,"idle excludes content-change events");
+        check((AccessibilityWorkPolicy.eventMask(false, true)&0x800)!=0,"active authorization receives content updates");
         check(!RecoveryPolicy.recentSuccess(10,10,60_000,6000),"historical state cannot trigger verified-success exit");
+    }
+    private static void diagnostics() {
+        check(RecoveryPolicy.restoreStatus(true,true,false,false,true,true,true,10,9,9,0,"")
+                .contains("已关闭"),"disabled system setting is visible before recovery starts");
+        check(RecoveryPolicy.restoreStatus(true,true,true,false,true,true,true,10,9,9,0,"")
+                .contains("尚未连接"),"enabled but disconnected helper is distinguishable from disabled permission");
+        check(RecoveryPolicy.restoreStatus(true,true,true,true,true,false,true,10,9,9,0,"")
+                .contains("Wi-Fi"),"waiting for later connectivity gives a specific reason");
+        check(RecoveryPolicy.restoreStatus(true,true,true,true,true,true,false,10,9,9,0,"")
+                .contains("缺少无线调试控制权限"),"recovery explains missing settings access");
+        check(RecoveryPolicy.restoreStatus(true,true,true,true,true,true,true,10,9,10,0,"")
+                .contains("暂停自动恢复"),"manual stop explains this boot's suppression");
+        String reason = RecoveryPolicy.discoveryFailure(false,true,false,true);
+        check(reason.contains("已看到") && reason.contains("手动允许"),"an identified but unhandled dialog is actionable");
+        check(RecoveryPolicy.discoveryFailure(false,false,false,true).contains("未看到授权弹窗"),"absent dialog is reported distinctly");
+        check(RecoveryPolicy.discoveryFailure(true,true,true,true).contains("连接端口"),"enabled debugging without a port is an independent failure");
+        check(RecoveryPolicy.restoreStatus(true,true,true,true,true,true,true,10,9,9,3,reason).contains("3/3"),"exhausted attempts retain the specific failure");
+        check(!RecoveryPolicy.restoreStatus(true,true,true,true,true,true,true,11,10,10,0,reason).contains(reason),"new boot does not display the previous attempt's failure");
     }
     private static void backgroundRace() throws Exception {
         check(RecoveryPolicy.sameJob(10,1,10,1),"stop callback matches its own scheduled generation");
@@ -134,6 +155,15 @@ public final class RecoveryBehaviorTest {
         check(!helper.cancelled(),"late cancellation cannot cancel a different owner");
         gate.release(helper);
         check(!gate.busy(),"completion releases the worker");
+        RecoveryGate.Ticket pending = gate.claim();
+        gate.beginForeground();
+        check(pending.cancelled(),"foreground action interrupts an existing recovery");
+        gate.release(pending);
+        check(gate.busy() && gate.claim() == null,"network callbacks cannot restart recovery during a foreground action");
+        gate.endForeground();
+        RecoveryGate.Ticket resumed = gate.claim();
+        check(resumed != null,"recovery can be scheduled again after the foreground action finishes");
+        gate.release(resumed);
         check(!RecoveryPolicy.keepPendingJob(false,10,10),"create missing persistent fallback");
         check(!RecoveryPolicy.keepPendingJob(true,9,10),"replace previous-boot metadata when idle");
         check(!RecoveryPolicy.keepPendingJob(true,-1,-1),"unknown boot is not reusable");
@@ -161,7 +191,7 @@ public final class RecoveryBehaviorTest {
         check(!RecoveryPolicy.phaseMessage("cleanup").equals(RecoveryPolicy.phaseMessage("connect")),"cleanup and connection failure remain distinguishable");
     }
     public static void main(String[] ignored) throws Exception {
-        recovery();approvals();flow();reopen();backgroundRace();
+        recovery();approvals();flow();reopen();backgroundRace();diagnostics();
         System.out.println("RecoveryBehaviorTest: "+checks+" assertions passed");
     }
 }

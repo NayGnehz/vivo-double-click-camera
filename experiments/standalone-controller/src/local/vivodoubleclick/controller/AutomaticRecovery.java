@@ -28,9 +28,13 @@ final class AutomaticRecovery {
         try {
             if (ticket.cancelled() || !RecoveryScheduler.needed(context)) return false;
             if (locked(context)) { RecoveryScheduler.waitForUnlock(context); return false; }
+            // The service connection callback will retry when the system binds the helper.
+            if (!PairingSession.isServiceConnected() || !wifi(context)) return false;
+            if (!DebuggingSettings.canWrite(context) && DebuggingSettings.wireless(context) != 1) return false;
             if (!RecoveryScheduler.beginAttempt(context)) return false;
             JSONObject result = ControllerRuntime.execute(context, "start", 0, () -> {
-                if (ticket.cancelled() || Thread.currentThread().isInterrupted() || !RecoveryScheduler.needed(context))
+                if (ticket.cancelled() || Thread.currentThread().isInterrupted() || !RecoveryScheduler.needed(context)
+                        || !PairingSession.isServiceConnected())
                     throw new InterruptedException("Recovery cancelled");
             }, phase -> RecoveryScheduler.progress(context, phase));
             if (!result.optBoolean("ok") || !"RUNNING".equals(result.optString("state")))

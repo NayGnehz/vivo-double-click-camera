@@ -74,7 +74,15 @@ final class IdentityStore {
         }
     }
 
-    static synchronized Identity loadOrCreate(Context context) throws Exception {
+    static synchronized Identity load(Context context) throws Exception {
+        return access(context, null);
+    }
+
+    static synchronized void savePaired(Context context, Identity identity) throws Exception {
+        access(context, identity);
+    }
+
+    private static Identity access(Context context, Identity replacement) throws Exception {
         // ADB authorization must never migrate to a different device through Android backups.
         File directory = new File(context.getNoBackupFilesDir(), "local-adb");
         if (!directory.isDirectory() && !directory.mkdirs()) {
@@ -87,28 +95,24 @@ final class IdentityStore {
             chmod(lockFile, 0600);
             File identityFile = new File(directory, "identity.bin");
             AtomicFile file = new AtomicFile(identityFile);
-            // AtomicFile.openRead() restores its legacy .bak file if present.
-            if (identityFile.exists() || new File(directory, "identity.bin.bak").exists()) {
-                try {
-                    Identity existing = read(file);
-                    chmod(file.getBaseFile(), 0600);
-                    return existing;
-                } catch (Exception failure) {
-                    throw new IOException("无法读取已有 ADB 配对身份；未自动更换身份。请保留文件并查看错误详情。", failure);
-                }
+            if (replacement != null) {
+                write(file, replacement);
             }
-            if (new File(directory, "identity.bin.new").exists()) {
-                throw new IOException("发现未完成的 ADB 身份写入；未自动生成其他配对身份");
+            try {
+                // openRead() also recovers the legacy .bak format.
+                Identity saved = read(file);
+                if (replacement != null && !replacement.certificate.equals(saved.certificate))
+                    throw new IOException("ADB 配对身份写入未确认");
+                chmod(file.getBaseFile(), 0600);
+                return saved;
+            } catch (Exception failure) {
+                if (replacement != null) throw failure;
+                throw new IOException("无法读取已保存的 ADB 身份。请在设置中重新配对。", failure);
             }
-
-            Identity created = generate();
-            write(file, created);
-            // Do not permit pairing until the persisted identity has been read back and checked.
-            return read(file);
         }
     }
 
-    private static Identity generate() throws Exception {
+    static Identity generate() throws Exception {
         SecureRandom random = new SecureRandom();
         KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA", IDENTITY_KEYS);
         generator.initialize(2048, random);

@@ -1,130 +1,77 @@
 # SPAKE2 source and rebuilding / relinking
 
-This directory accompanies the controller source project and APK. It contains the actual corresponding source archives for the LGPL-covered SPAKE2 dependency, including its native submodule, not only links to external sources. No dependency source has been modified in these archives.
+This directory accompanies the controller source and APK. It contains the actual corresponding source archives for the LGPL-covered SPAKE2 dependency, including its native submodule. The archives remain unchanged.
 
 ## Exact source versions
 
 - `spake2-java-2.2.1.zip`: official `MuntashirAkon/spake2-java` tag `2.2.1`, commit `7615ddd680b990e14513ebb66eac4cb0dbf82464`.
-- `spake2-c-0d15933e5ba3e662cb01245a7ac0dc9fca3eac31.zip`: the exact native commit recorded by that release's gitlink at `android/src/main/cpp/spake2-c`.
-- `SOURCE_MANIFEST.json`: original download URLs, pinned commit information, byte sizes, and SHA-256 values.
-- `SHA256SUMS.txt`: SHA-256 checksums of the two unmodified archives.
+- `spake2-c-0d15933e5ba3e662cb01245a7ac0dc9fca3eac31.zip`: exact native commit recorded by that release's gitlink at `android/src/main/cpp/spake2-c`.
+- `SOURCE_MANIFEST.json` and `SHA256SUMS.txt`: original URLs, pinned commits, sizes and hashes of both unchanged archives.
 
-The Java archive retains `gradlew`, `gradlew.bat`, the wrapper JAR/properties, root and module Gradle scripts, CMake files, `.gitmodules`, and LICENSE. The native archive retains its C sources/headers, Makefile, and LICENSE. The upstream tag's `android/build.gradle` still says `version = '2.2.0'`; this is present in the official **2.2.1 tag** and has deliberately not been rewritten.
+The Java archive retains the upstream wrapper JAR/properties/scripts, Gradle/CMake files, `.gitmodules` and LICENSE. The native archive retains its C sources/headers, Makefile and LICENSE. The official **2.2.1 tag** still says `version = '2.2.0'` in `android/build.gradle`; this has not been rewritten.
 
-The controller's full Java source, including its LibADB pairing patch, is in [`../src`](../src). Its manifest and resources are in [`../AndroidManifest.xml`](../AndroidManifest.xml) and [`../res`](../res); the shell listener and control assets are in [`../assets`](../assets). The actual application build is [`../Build-Standalone.ps1`](../Build-Standalone.ps1). The other dependency JARs and native Conscrypt binary used by that build are already supplied in `../libs` and `../native`.
+Controller source including the LibADB pairing patch is in `../src`; resources, manifest, assets and notices remain beside `../Build-Standalone.ps1`. The managed build reads fixed JAR/native inputs from the shared package described by project `dependencies.lock.json`, rather than source `../libs` or `../native`. Current packaging uses SPAKE2 JNI and Android platform TLS.
 
 ## Extract and restore the native submodule
 
-Use PowerShell from the **standalone-controller directory**, the directory containing `Build-Standalone.ps1`. The commands below create a fresh uniquely named source working directory; they do not change or remove the supplied archives.
+Use shared portable PowerShell from the **standalone-controller directory**. This is a deliberate modified-library rebuild, not normal cache recovery. Run extraction/compilation inside the existing `Invoke-VivoPortableBuild` callback / Prepare lease. All working sources, outputs and TEMP/TMP belong to that project cache instance; do not extract into this corresponding-source directory or write `_env`.
+
+Inside that callback, after resolving `$context`, the extraction fragment is:
 
 ```powershell
-$controllerRoot = (Get-Location).Path
+$controllerRoot = $sourceRoot # standalone-controller directory in the existing build callback
 $sourceBundle = Join-Path $controllerRoot 'third-party-source'
-$sourceWork = Join-Path $sourceBundle ('work-' + [Guid]::NewGuid().ToString('N'))
+$sourceWork = Join-Path $context.instanceRoot ('temp/relink-' + [Guid]::NewGuid().ToString('N'))
 $sourceManifest = Get-Content -LiteralPath (Join-Path $sourceBundle 'SOURCE_MANIFEST.json') -Raw | ConvertFrom-Json
 foreach ($item in $sourceManifest.archives) {
     $archivePath = Join-Path $sourceBundle $item.file
-    $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash.ToLowerInvariant()
-    if ($actualHash -ne $item.sha256) { throw "Source archive hash mismatch: $($item.file)" }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archivePath).Hash.ToLowerInvariant() -cne $item.sha256) {
+        throw 'Corresponding-source archive hash mismatch'
+    }
 }
-New-Item -ItemType Directory -Path $sourceWork | Out-Null
+[void][IO.Directory]::CreateDirectory($sourceWork)
 Expand-Archive -LiteralPath (Join-Path $sourceBundle 'spake2-java-2.2.1.zip') -DestinationPath $sourceWork
 Expand-Archive -LiteralPath (Join-Path $sourceBundle 'spake2-c-0d15933e5ba3e662cb01245a7ac0dc9fca3eac31.zip') -DestinationPath $sourceWork
 $spakeSource = Join-Path $sourceWork 'spake2-java-2.2.1'
 $nativeSource = Join-Path $sourceWork 'spake2-c-0d15933e5ba3e662cb01245a7ac0dc9fca3eac31'
 $nativeTarget = Join-Path $spakeSource 'android/src/main/cpp/spake2-c'
-New-Item -ItemType Directory -Force -Path $nativeTarget | Out-Null
+[void][IO.Directory]::CreateDirectory($nativeTarget)
 Get-ChildItem -LiteralPath $nativeSource -Force | ForEach-Object {
     Copy-Item -LiteralPath $_.FullName -Destination $nativeTarget -Recurse
 }
 ```
 
-After this step, `android/src/main/cpp/spake2-c/spake2.c` and `android/src/main/cpp/spake2-c/include/spake2/spake2.h` must exist below `$spakeSource`. Modify the extracted sources as desired. Keep the Java/JNI API compatible with `io.github.muntashirakon.crypto.spake2.Spake2Context` and the library name `spake2`, or update the controller/LibADB source to match an intentional API change.
+The extracted tree must contain `spake2.c` and `include/spake2/spake2.h`. Modify the extracted sources as desired. Keep the API compatible with `io.github.muntashirakon.crypto.spake2.Spake2Context` and library name `spake2`, or intentionally adapt the controller/LibADB source too.
 
 ## Build the replacement library
 
-There are two routes. These instructions preserve the library's complete upstream build while also documenting the smaller direct build that matches this application's JAR-plus-native packaging. The library was **not recompiled during preparation of this source bundle**: the current machine has no Android NDK/CMake installation. The required toolchain is listed explicitly rather than silently installed.
+Normal controller builds reuse the compiled fixed SPAKE2 dependency; they do not rebuild it. A native source rebuild needs an additional NDK closure not declared by the current controller toolchain lock. Have shared maintenance receive compatible fixed NDK/build inputs before this deliberate rebuild. These instructions do not install tools, download dependencies automatically or claim a rebuild was performed.
 
-### Route A: upstream Gradle build
+The upstream route uses AGP 8.9.2, its Gradle 9.0.0 wrapper, platform 35, Build Tools 35.0.0, NDK and CMake. Preserve that released source combination. Receive its declared offline closure first, set `sdk.dir` only in the extracted cache repository and run `:android:assembleRelease` with the compatible fixed Gradle. Its output is `android/build/outputs/aar/android-release.aar`; extract `classes.jar` and `jni/arm64-v8a/libspake2.so` into the same cache work tree. Do not use this upstream wrapper as a fallback for the managed controller build.
 
-The supplied release uses Android Gradle Plugin 8.9.2, a Gradle 9.0.0 wrapper, Android platform 35, and Build Tools 35.0.0. Its native build also needs an Android NDK and CMake. Use a compatible installed JDK (17 or newer as required by those tools), configure `sdk.dir` in the extracted repository's `local.properties`, and run from `$spakeSource`:
+For a smaller direct build, resolve JDK/SDK through `Resolve-VivoAndroidToolchain`, fixed CMake/Ninja through the shared portable entry, and use the received pinned NDK r28+ root. Keep the existing native process helper rather than launching unmanaged compiler children. The direct commands/arguments to pass through that helper are:
 
-```powershell
-.\gradlew.bat :android:assembleRelease
-```
+1. `javac.exe -encoding UTF-8 --release 8 -classpath <android.jar;annotation-1.9.1.jar;kotlin-stdlib-2.0.21.jar> -d <sourceWork/wrapper-classes> <all android/src/main/java/*.java recursively>`.
+2. `jar.exe --create --file <sourceWork/spake2-2.2.1.jar> -C <sourceWork/wrapper-classes> .`.
+3. CMake configure with `-S <spakeSource/android/src/main/cpp> -B <sourceWork/native-build> -G Ninja`, `-DCMAKE_MAKE_PROGRAM=<fixed ninja>`, `-DCMAKE_TOOLCHAIN_FILE=<pinned NDK/build/cmake/android.toolchain.cmake>`, `-DANDROID_ABI=arm64-v8a`, `-DANDROID_PLATFORM=android-27`, `-DANDROID_STL=c++_static`, `-DCMAKE_BUILD_TYPE=Release`, `-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=<sourceWork/native-output>` and `-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384`.
+4. CMake `--build <sourceWork/native-build> --config Release`. The native result must be `<sourceWork/native-output/libspake2.so>`.
 
-The first Gradle build may download its declared tool/build dependencies. The upstream wrapper/plugin combination is preserved as released; if a local Gradle compatibility issue occurs, use Route B with an already installed Android NDK/CMake instead. The expected output is `android/build/outputs/aar/android-release.aar`; extract its `classes.jar` and `jni/arm64-v8a/libspake2.so` for the replacement step below.
+Use the resolved shared SDK platform `android-37.0/android.jar` and shared fixed-input `experiments/standalone-controller/libs/annotation-1.9.1.jar` and `kotlin-stdlib-2.0.21.jar`. No user AppData SDK/JDK, global or Codex-private tool fallback is required. NDK r28+ and the explicit linker option provide the required 16 KB ELF page alignment.
 
-### Route B: direct Java + CMake/NDK build
+## Relink with the replacement library
 
-This route needs JDK 17, Android SDK platform `android-37.0` (or another compatible installed platform), Android NDK r28 or newer, CMake, and Ninja. Set the paths to **your already installed** toolchain. CMake/Ninja can be supplied by the Android SDK CMake package. It builds the two Android Java wrapper files and the exact upstream native CMake target without Gradle. NDK r28+ and the explicit linker option below provide 16 KB ELF page alignment.
+`Build-Standalone.ps1` consumes the SPAKE2 JAR and `libspake2.so` directly from the pinned shared package. Replacing only an AAR does not affect packaging. Do not overwrite shared fixed inputs to try a modification.
 
-```powershell
-$sdkPath = 'C:\Android\Sdk'
-$jdkPath = 'C:\Tools\jdk-17
-$ndkPath = 'C:\path\to\installed\android-ndk-r28-or-newer'
-$cmakeExe = 'C:\path\to\installed\cmake.exe'
-$ninjaExe = 'C:\path\to\installed\ninja.exe'
-$javaClasses = Join-Path $sourceWork 'wrapper-classes'
-$nativeBuild = Join-Path $sourceWork 'native-build'
-$nativeOutput = Join-Path $sourceWork 'native-output'
-$replacementJar = Join-Path $sourceWork 'spake2-2.2.1.jar'
-New-Item -ItemType Directory -Force -Path $javaClasses,$nativeBuild,$nativeOutput | Out-Null
-$wrapperSources = @(Get-ChildItem -LiteralPath (Join-Path $spakeSource 'android/src/main/java') -Filter '*.java' -Recurse | Select-Object -ExpandProperty FullName)
-$wrapperClassPath = @(
-    (Join-Path $sdkPath 'platforms/android-37.0/android.jar'),
-    (Join-Path $controllerRoot 'libs/annotation-1.9.1.jar'),
-    (Join-Path $controllerRoot 'libs/kotlin-stdlib-2.0.21.jar')
-) -join ';'
-& (Join-Path $jdkPath 'bin/javac.exe') -encoding UTF-8 --release 8 -classpath $wrapperClassPath -d $javaClasses @wrapperSources
-if ($LASTEXITCODE -ne 0) { throw 'SPAKE2 Java compilation failed' }
-& (Join-Path $jdkPath 'bin/jar.exe') --create --file $replacementJar -C $javaClasses .
-if ($LASTEXITCODE -ne 0) { throw 'SPAKE2 JAR creation failed' }
-$cmakeArguments = @(
-    '-S', (Join-Path $spakeSource 'android/src/main/cpp'),
-    '-B', $nativeBuild,
-    '-G', 'Ninja',
-    ('-DCMAKE_MAKE_PROGRAM=' + $ninjaExe),
-    ('-DCMAKE_TOOLCHAIN_FILE=' + (Join-Path $ndkPath 'build/cmake/android.toolchain.cmake')),
-    '-DANDROID_ABI=arm64-v8a',
-    '-DANDROID_PLATFORM=android-27',
-    '-DANDROID_STL=c++_static',
-    '-DCMAKE_BUILD_TYPE=Release',
-    ('-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=' + $nativeOutput),
-    '-DCMAKE_SHARED_LINKER_FLAGS=-Wl,-z,max-page-size=16384'
-)
-& $cmakeExe @cmakeArguments
-if ($LASTEXITCODE -ne 0) { throw 'SPAKE2 CMake configuration failed' }
-& $cmakeExe --build $nativeBuild --config Release
-if ($LASTEXITCODE -ne 0) { throw 'SPAKE2 native compilation failed' }
-$replacementSo = Join-Path $nativeOutput 'libspake2.so'
-if (!(Test-Path -LiteralPath $replacementSo)) { throw 'Missing rebuilt libspake2.so' }
-```
+For a private relink, keep both replacement files under the selected instance cache. Make a deliberate local source edit inside the existing build callback: after the `$libs` array is populated, replace `$libs[1]` with the full cache path to the replacement JAR; replace the `Copy-Item` source for `libspake2.so` with the replacement native file's full cache path. Keep the Prepare lease, Windows Job helper, output roots and license packing. This allows a modified compatible library without altering shared packages. Preserve/update matching notices and modification descriptions. An adopted shared replacement goes to shared maintenance with its source/license materials and identity for a distinct fixed package and coordinated lock update.
 
-## Replace the actual inputs and rebuild the controller
-
-`Build-Standalone.ps1` consumes `libs/spake2-2.2.1.jar` and `native/lib/arm64-v8a/libspake2.so` directly. **Replacing only `libs/spake2-2.2.1.aar` does not change this application's build.** The filename `2.2.1` is kept because the build script selects that path explicitly; record your modifications separately.
-
-For Route B, `$replacementJar` and `$replacementSo` are already set. For Route A, extract `android-release.aar` into a fresh folder and set them to its `classes.jar` and `jni/arm64-v8a/libspake2.so`.
-
-```powershell
-$replacementBackup = Join-Path $sourceWork 'original-controller-inputs'
-New-Item -ItemType Directory -Path $replacementBackup | Out-Null
-Copy-Item -LiteralPath (Join-Path $controllerRoot 'libs/spake2-2.2.1.jar') -Destination (Join-Path $replacementBackup 'spake2-2.2.1.jar')
-Copy-Item -LiteralPath (Join-Path $controllerRoot 'native/lib/arm64-v8a/libspake2.so') -Destination (Join-Path $replacementBackup 'libspake2.so')
-Copy-Item -LiteralPath $replacementJar -Destination (Join-Path $controllerRoot 'libs/spake2-2.2.1.jar') -Force
-Copy-Item -LiteralPath $replacementSo -Destination (Join-Path $controllerRoot 'native/lib/arm64-v8a/libspake2.so') -Force
-& (Join-Path $controllerRoot 'Build-Standalone.ps1') -SdkPath $sdkPath -JdkPath $jdkPath
-```
-
-This recompiles all provided controller Java source, processes the replacement SPAKE2 JAR with D8, packages the replacement `.so`, aligns, signs, and verifies `dist/vivo-camera-standalone-1.0.apk`. Preserve/update the notices and modification descriptions when distributing a changed library or APK. The original archive checksums continue to describe the untouched source archives; update any inventory describing changed binary files.
+Run the modified `Build-Standalone.ps1 -InstanceId main -Unsigned` with shared portable PowerShell. Current R8 processes the controller source and replacement library; the native file is packaged with the accepted core JAR. The candidate is `build/candidates/standalone-controller/vivo-camera-standalone-2.0.apk` beneath the selected cache instance. `-Unsigned` leaves signing to a separately authorized step; otherwise development signing uses a disposable cache key. This audit did not rebuild a library or APK.
 
 ## Installing a relinked build
 
-Use Android's ordinary package installer, or your own authorized ADB connection with `adb install -r dist/vivo-camera-standalone-1.0.apk`. An in-place update needs the same app-signing key. The supplied build script uses `keys/controller.keystore`, creating a local key if absent; this signing key is unrelated to the phone's wireless ADB pairing identity. A build signed with your own different key requires uninstalling the previous package before installing it, which removes that application's private pairing state and requires pairing/permission setup again. Do not uninstall merely to test rebuilding.
+Use Android's ordinary package installer or an explicitly authorized ADB connection with the correctly signed candidate. An in-place update requires the same app-signing key. A different key requires uninstalling the previous package, which removes that application's private pairing state and requires pairing/permission setup again. Do not uninstall merely to test rebuilding. The development build does not read the user's formal signing key or wireless ADB pairing identity.
 
-The application has no library integrity check that rejects a modified, compatible SPAKE2 library. Android still enforces normal APK signing, native ABI, and app installation rules. These instructions do not require disabling device security or changing the native listener's behavior.
+There is no library integrity check rejecting a modified, compatible SPAKE2 library. Android still enforces APK signing, native ABI and installation rules. No device security or listener behavior change is needed.
 
 ## Distribution contents
 
-Keep this directory, both source archives, `../src`, `../assets`, `../res`, `../AndroidManifest.xml`, `../Build-Standalone.ps1`, the build inputs in `../libs` and `../native`, and `../THIRD_PARTY_NOTICES.md` together when sharing this source/relinking package with an APK. The source archives are outside the APK to avoid duplicating the entire project inside application assets. The APK's `assets/licenses` points to this companion project. No large unrelated dependency repositories were downloaded for this bundle.
+Keep this directory, both unchanged archives, controller source/resources/assets/manifest, build entry, dependency lock and notices together. The managed workspace reads fixed binaries from `_env`. A standalone public source/relinking export must also include its fixed binary inputs, corresponding build adapter and full corresponding-source/license materials through the existing maintainer export. Archives remain outside the APK to avoid duplicating the whole source project inside assets. Exclude personal keys, pairing identity, real diagnostics, cache working trees and local Git history from public exports.

@@ -18,16 +18,18 @@ public final class PlatformTlsValidation {
         Method generate = IdentityStore.class.getDeclaredMethod("generate");
         generate.setAccessible(true);
         IdentityStore.Identity identity = (IdentityStore.Identity) generate.invoke(null);
+        IdentityStore.Identity repaired = (IdentityStore.Identity) generate.invoke(null);
         Class<?> keyPairType = Class.forName("io.github.muntashirakon.adb.KeyPair");
         Constructor<?> constructor = keyPairType.getDeclaredConstructor(
                 java.security.PrivateKey.class, java.security.cert.Certificate.class);
         constructor.setAccessible(true);
-        Object keyPair = constructor.newInstance(identity.privateKey, identity.certificate);
         Class<?> sslUtils = Class.forName("io.github.muntashirakon.adb.SslUtils");
         Method getContext = sslUtils.getDeclaredMethod("getSslContext", keyPairType);
         getContext.setAccessible(true);
-        SSLContext context = (SSLContext) getContext.invoke(null, keyPair);
-        if (context.getProvider().getName().contains("Conscrypt")) throw new AssertionError("Bundled TLS provider used");
+        SSLContext context = (SSLContext) getContext.invoke(null, constructor.newInstance(identity.privateKey, identity.certificate));
+        SSLContext repairedContext = (SSLContext) getContext.invoke(null, constructor.newInstance(repaired.privateKey, repaired.certificate));
+        if (context.getProvider().getName().contains("Conscrypt") || repairedContext.getProvider().getName().contains("Conscrypt"))
+            throw new AssertionError("Bundled TLS provider used");
         // LibADB's key manager is a client-only implementation. Use a standard server
         // key manager on the synthetic peer, rather than pretending LibADB is a server.
         char[] password = "synthetic-loopback-only".toCharArray();
@@ -44,6 +46,12 @@ public final class PlatformTlsValidation {
             public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String authType) { }
             public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String authType) { }
         }}, new java.security.SecureRandom());
+        verifyRoundTrip(serverContext, context, identity);
+        verifyRoundTrip(serverContext, repairedContext, repaired);
+        System.out.println("Platform TLS validation passed: TLS 1.3, mutual certificate, encrypted round trip, and re-pair with a new identity in the same process");
+    }
+
+    private static void verifyRoundTrip(SSLContext serverContext, SSLContext context, IdentityStore.Identity identity) throws Exception {
         ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
             Thread thread = new Thread(r, "synthetic-tls-loopback"); thread.setDaemon(true); return thread;
         });
@@ -69,6 +77,5 @@ public final class PlatformTlsValidation {
                 if (socket.getInputStream().read() != 83 || !echoed.get(8, TimeUnit.SECONDS)) throw new AssertionError("TLS round trip failed");
             }
         } finally { worker.shutdownNow(); }
-        System.out.println("Platform TLS validation passed: TLS 1.3, mutual certificate and encrypted round trip");
     }
 }

@@ -5,6 +5,8 @@ import android.app.KeyguardManager;
 import android.content.res.Resources;
 import android.os.Handler;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityWindowInfo;
+import java.util.List;
 import java.util.Locale;
 
 /** Recognizes only the wireless-debugging network dialog. Never logs its network text. */
@@ -14,31 +16,49 @@ final class WifiApprovalUi {
     WifiApprovalUi(AccessibilityService service, Handler main) { this.service = service; this.main = main; }
     static boolean packageAllowed(String name) { return "com.android.systemui".equals(name) || "com.android.settings".equals(name); }
     void scan() {
-        if (!WifiApprovalSession.active()) return;
+        long token = WifiApprovalSession.activeToken();
+        if (token == 0 || WifiApprovalSession.allowed()) return;
         KeyguardManager keyguard = service.getSystemService(KeyguardManager.class);
         if (keyguard == null || keyguard.isDeviceLocked()) return;
         AccessibilityNodeInfo root = service.getRootInActiveWindow();
-        if (root == null) return;
+        int activeWindow = root == null ? -1 : root.getWindowId();
+        if (scanWindow(root, token)) return;
+        // A system dialog can be above the active window during the unlock transition.
+        List<AccessibilityWindowInfo> windows = service.getWindows();
+        try {
+            for (AccessibilityWindowInfo window : windows) {
+                if (window.getId() != activeWindow && (window.isActive() || window.isFocused()
+                        || window.getType() == AccessibilityWindowInfo.TYPE_SYSTEM)
+                        && scanWindow(window.getRoot(), token)) return;
+            }
+        } finally {
+            for (AccessibilityWindowInfo window : windows) window.recycle();
+        }
+    }
+
+    private boolean scanWindow(AccessibilityNodeInfo root, long token) {
+        if (root == null) return false;
         Snapshot snapshot = new Snapshot();
         try {
             String owner = root.getPackageName() == null ? "" : root.getPackageName().toString();
-            if (!packageAllowed(owner)) return;
+            if (WifiApprovalSession.activeToken() != token || !packageAllowed(owner)) return false;
             collect(root, snapshot, owner, 0);
-            WifiApprovalPolicy.Action action = WifiApprovalPolicy.decide(WifiApprovalSession.active(), true, true,
-                    snapshot.title, snapshot.checkbox != null, snapshot.checkbox != null && snapshot.checkbox.isChecked(),
+            if (!snapshot.title) return false;
+            WifiApprovalSession.markDialogSeen(token);
+            boolean foundCheckbox = snapshot.checkbox != null && snapshot.checkbox.isVisibleToUser();
+            WifiApprovalPolicy.Action action = WifiApprovalPolicy.decide(WifiApprovalSession.activeToken() == token, true, true,
+                    true, foundCheckbox, foundCheckbox && snapshot.checkbox.isChecked(),
                     snapshot.allow != null, WifiApprovalSession.allowed(), WifiApprovalSession.unchecked());
             if (action == WifiApprovalPolicy.Action.UNCHECK_ALWAYS) {
-                WifiApprovalSession.markUnchecked();
-                if (snapshot.checkbox.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    // One bounded readback after the action, not a repeating window scan.
-                    main.postDelayed(this::scan, 150);
-                }
+                if (WifiApprovalSession.perform(token, action, () -> snapshot.checkbox.performAction(AccessibilityNodeInfo.ACTION_CLICK)))
+                    main.postDelayed(() -> { if (WifiApprovalSession.activeToken() == token) scan(); }, 150);
             } else if (action == WifiApprovalPolicy.Action.ALLOW_ONCE) {
-                WifiApprovalSession.markAllowed();
-                snapshot.allow.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                WifiApprovalSession.perform(token, action, () -> snapshot.allow.performAction(AccessibilityNodeInfo.ACTION_CLICK));
             }
+            return true;
         } catch (RuntimeException staleWindow) {
             // Await the next window event. Never click a guessed coordinate or unrelated dialog.
+            return false;
         } finally {
             if (snapshot.checkbox != null) snapshot.checkbox.recycle();
             if (snapshot.allow != null) snapshot.allow.recycle();

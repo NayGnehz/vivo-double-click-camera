@@ -44,7 +44,7 @@ if (Test-Path -LiteralPath $patchedClass) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive = [System.IO.Compression.ZipFile]::Open($filteredAdb, [System.IO.Compression.ZipArchiveMode]::Update)
     try {
-        $replaceEntries = @($archive.Entries | Where-Object { $_.FullName -match '^io/github/muntashirakon/adb/PairingConnectionCtx(\$[^/]+)?\.class$' })
+        $replaceEntries = @($archive.Entries | Where-Object { $_.FullName -match '^io/github/muntashirakon/adb/(?:PairingConnectionCtx|SslUtils)(\$[^/]+)?\.class$' })
         if ($replaceEntries.Count -eq 0) { throw 'Could not locate upstream pairing class to replace' }
         foreach ($entry in $replaceEntries) { $entry.Delete() }
     } finally { $archive.Dispose() }
@@ -55,7 +55,7 @@ Copy-Item -LiteralPath (Join-Path $controllerRoot 'assets') -Destination $assetR
 $licensePacking = & (Join-Path $controllerRoot 'Pack-LicenseAssets.ps1') -StagingLicenseDirectory (Join-Path $assetRoot 'licenses')
 $unsigned = Join-Path $buildRoot 'unsigned.apk'
 $aligned = Join-Path $buildRoot 'aligned.apk'
-$apk = Join-Path $dist 'vivo-camera-standalone-2.0.apk'
+$apk = Join-Path $dist 'vivo-camera-standalone-2.1.apk'
 Invoke-Checked $aapt @('compile','--dir',(Join-Path $controllerRoot 'res'),'-o',(Join-Path $buildRoot 'resources.zip'))
 Invoke-Checked $aapt @('link','-o',$unsigned,'--manifest',(Join-Path $controllerRoot 'AndroidManifest.xml'),
     '-I',$androidJar,'-A',$assetRoot,(Join-Path $buildRoot 'resources.zip'),

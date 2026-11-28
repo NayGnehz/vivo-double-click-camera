@@ -18,11 +18,9 @@ public final class LocalAdbManager extends AbsAdbConnectionManager {
     private final Context applicationContext;
     private final IdentityStore.Identity identity;
 
-    public LocalAdbManager(Context context) throws Exception {
-        if (context == null) throw new IllegalArgumentException("Context is required");
-        Context app = context.getApplicationContext();
-        applicationContext = app != null ? app : context;
-        identity = IdentityStore.loadOrCreate(applicationContext);
+    LocalAdbManager(Context context, IdentityStore.Identity identity) {
+        applicationContext = context;
+        this.identity = identity;
         setApi(Build.VERSION.SDK_INT);
         setHostAddress(LOCAL_HOST);
         setTimeout(10, TimeUnit.SECONDS);

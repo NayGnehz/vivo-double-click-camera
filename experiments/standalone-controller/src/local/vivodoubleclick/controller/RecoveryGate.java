@@ -11,11 +11,14 @@ final class RecoveryGate {
         boolean cancelled() { return cancelled; }
     }
     private Ticket active;
+    private int foreground;
     synchronized Ticket claim() {
-        if (active != null) return null;
+        if (busy()) return null;
         active = new Ticket(); return active;
     }
-    synchronized boolean busy() { return active != null; }
+    synchronized boolean busy() { return active != null || foreground != 0; }
     synchronized void release(Ticket ticket) { if (active == ticket) active = null; }
     synchronized void cancel() { if (active != null) active.cancel(); }
+    synchronized void beginForeground() { ++foreground; cancel(); }
+    synchronized void endForeground() { --foreground; }
 }

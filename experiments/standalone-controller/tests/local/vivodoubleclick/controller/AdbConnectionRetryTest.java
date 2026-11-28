@@ -1,5 +1,6 @@
 package local.vivodoubleclick.controller;
 
+import io.github.muntashirakon.adb.AdbPairingRequiredException;
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -22,6 +23,9 @@ public final class AdbConnectionRetryTest {
         try { AdbConnectionRetry.connect(()->{attempts.incrementAndGet();throw real;},()->{},pauses::incrementAndGet);fail(); }
         catch(InterruptedException error) {check(error==real,"real await interruption with cleared flag is never normalized");}
         check(attempts.get()==1&&pauses.get()==0,"real cancellation does not reconnect");
+        attempts.set(0);
+        try { AdbConnectionRetry.connect(()->{attempts.incrementAndGet();throw new AdbPairingRequiredException("synthetic");},()->{},pauses::incrementAndGet);fail(); }
+        catch(AdbPairingRequiredException error) {check(attempts.get()==1&&pauses.get()==0,"rejected identity immediately prompts re-pairing");}
         check(AdbConnectionRetry.classify(new InterruptedException("different timeout")) instanceof InterruptedException,"unknown interrupt message remains cancellation");
         Thread.currentThread().interrupt();
         try {check(AdbConnectionRetry.classify(discoveryTimeout()) instanceof InterruptedException,"concurrent thread interruption wins over timeout classification");}

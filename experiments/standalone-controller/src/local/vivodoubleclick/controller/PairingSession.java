@@ -20,6 +20,7 @@ public final class PairingSession {
     private static WeakReference<AutoPairService> service = new WeakReference<>(null);
     private static long generation;
     private static long deadline;
+    private static long approval;
     private static boolean armed;
     private static boolean pairing;
     private static Runnable expiry;
@@ -36,8 +37,9 @@ public final class PairingSession {
         if (expiry != null) MAIN.removeCallbacks(expiry);
         final long token = ++generation;
         deadline = SystemClock.elapsedRealtime() + LIMIT_MS;
+        RecoveryScheduler.beginManualAction(application, "pair");
         armed = true;
-        WifiApprovalSession.begin(LIMIT_MS);
+        approval = WifiApprovalSession.beginPairing(LIMIT_MS);
         pairing = false;
         progressStage = "";
         write("pending", "等待一次性配对。请按系统提示手动开启无线调试并确认网络。", false);
@@ -76,12 +78,13 @@ public final class PairingSession {
         if (!armed) return;
         boolean cancelIo = pairing;
         armed = false;
-        WifiApprovalSession.end();
+        WifiApprovalSession.end(approval);
         pairing = false;
         ++generation;
         if (expiry != null) MAIN.removeCallbacks(expiry);
         write("cancelled", "已取消自动配对，已停止读取设置。", false);
         if (cancelIo) PairingConnectionCtx.cancelActivePairing();
+        AutomaticRecovery.GATE.endForeground();
         showToast("已取消自动配对。");
     }
 
@@ -131,20 +134,26 @@ public final class PairingSession {
         if (armed) finish(generation, "failed", "配对辅助已断开，已停止本次配对。", false);
     }
 
+    static synchronized void complete(long token, IdentityStore.Identity identity) throws Exception {
+        if (!isCurrent(token)) return;
+        IdentityStore.savePaired(application, identity);
+        finish(token, "success", "配对成功，助手已回到待机。可以启动双击相机。", true);
+    }
+
     static synchronized void finish(long token, String state, String message, boolean success) {
         if (!armed || token != generation) return;
-        if (SystemClock.elapsedRealtime() >= deadline) {
+        if (!success && SystemClock.elapsedRealtime() >= deadline) {
             state = "timeout";
             message = "自动配对已超时，已停止读取设置。请返回应用重新发起。";
-            success = false;
         }
         boolean cancelIo = pairing && !success;
         armed = false;
-        WifiApprovalSession.end();
+        WifiApprovalSession.end(approval);
         pairing = false;
         if (expiry != null) MAIN.removeCallbacks(expiry);
         write(state, message, success);
         if (cancelIo) PairingConnectionCtx.cancelActivePairing();
+        AutomaticRecovery.GATE.endForeground();
         final boolean completed = success;
         final String resultMessage = message;
         final Context context = application;
@@ -194,7 +203,10 @@ public final class PairingSession {
         SharedPreferences.Editor update = application.getSharedPreferences("controller", Context.MODE_PRIVATE)
                 .edit().putString("pair_status", state).putString("pair_message", message)
                 .putLong("pair_update", System.currentTimeMillis());
-        if (success) update.putBoolean("paired", true);
+        if (success) {
+            update.putBoolean("paired", true);
+            RecoveryScheduler.resetPairingRetries(update);
+        }
         update.apply();
     }
 }

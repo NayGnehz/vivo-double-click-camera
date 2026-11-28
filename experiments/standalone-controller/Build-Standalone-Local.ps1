@@ -3,9 +3,12 @@ param([string]$SdkPath,[string]$JdkPath,[string]$InstanceId='main',[switch]$Unsi
 $ErrorActionPreference='Stop'
 $sourceRoot=$PSScriptRoot
 . (Join-Path (Split-Path (Split-Path $PSScriptRoot)) 'scripts\PortablePaths.ps1')
+$version=Get-VivoControllerVersion -ManifestPath (Join-Path $sourceRoot 'AndroidManifest.xml')
 $layout=Get-VivoPortableContext -InstanceId $InstanceId
 $toolchain=Resolve-VivoAndroidToolchain -Context $layout -Jdk $JdkPath -AndroidSdk $SdkPath
 $fixedRoot=Get-VivoFixedInputRoot -Context $layout
+$publishLocalProduct=${function:Publish-VivoLocalProduct}.GetNewClosure()
+$finishOwnedBuild=${function:Complete-VivoOwnedBuild}.GetNewClosure()
 Invoke-VivoPortableBuild -InstanceId $InstanceId -Body ({
     param($context)
     Import-Module $toolchain.NativeModule -Force
@@ -34,6 +37,26 @@ Invoke-VivoPortableBuild -InstanceId $InstanceId -Body ({
         if($result.ExitCode -ne 0){throw ('Standalone build step failed: '+$step+'; inspect '+$result.LogRoot)}
         if($CaptureOutput){return @(Get-Content -LiteralPath (Join-Path $result.LogRoot 'stdout.log') -Encoding UTF8)}
     }
+    $trimCompletedStaging={
+        # Trim only finished standalone packaging. Keep the current reusable
+        # classes/filtered input needed by validation; unsigned candidate lives
+        # outside these per-run trees until signing succeeds.
+        Import-Module (Join-Path $context.environmentRoot 'bin/PortableCache.psm1')
+        $parent=Assert-PortablePlainPath (Join-Path $context.instanceRoot 'build/standalone-controller')
+        foreach($directory in Get-ChildItem -LiteralPath $parent -Directory){
+            if($directory.Name -notmatch '^[0-9a-f]{32}$'){continue}
+            $targets=if($directory.FullName -ieq $buildRoot){@(Get-ChildItem -LiteralPath $directory.FullName -Force | Where-Object {$_.Name -notin @('classes','libadb-filtered.jar')})}else{@($directory)}
+            foreach($item in $targets){
+                $full=Assert-PortablePlainPath $item.FullName
+                if(-not $full.StartsWith(($parent+'\'),[StringComparison]::OrdinalIgnoreCase)){throw 'Staging cleanup leaves this instance.'}
+                $descendants=if($item.PSIsContainer){@(Get-ChildItem -LiteralPath $full -Force -Recurse)}else{@()}
+                if(@($descendants|Where-Object {($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $_.Name -eq '.git'}).Count){throw 'Staging cleanup refuses reparse points or Git history.'}
+                Remove-Item -LiteralPath $full -Force -Recurse
+            }
+        }
+    }.GetNewClosure()
+    $buildSucceeded=$false
+    try {
     $androidJar=Join-Path $toolchain.AndroidSdk ('platforms\'+$toolchain.Platform+'\android.jar')
     $buildTools=Join-Path $toolchain.AndroidSdk ('build-tools\'+$toolchain.BuildTools)
     $java=Join-Path $toolchain.Jdk 'bin\java.exe'
@@ -50,16 +73,19 @@ Invoke-VivoPortableBuild -InstanceId $InstanceId -Body ({
         if(-not(Test-Path -LiteralPath $path -PathType Leaf)){throw 'Restore fixed Android dependencies first.'}
         $path
     })
-    # The unchanged project source replaces only the upstream class family.
+    # Project source supplies the pairing timeout and identity-scoped TLS replacements.
     $filteredAdb=Join-Path $buildRoot 'libadb-filtered.jar'
     Copy-Item -LiteralPath $libs[0] -Destination $filteredAdb
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $archive=[IO.Compression.ZipFile]::Open($filteredAdb,[IO.Compression.ZipArchiveMode]::Update)
     try {
-        $entries=@($archive.Entries|Where-Object {$_.FullName -match '^io/github/muntashirakon/adb/PairingConnectionCtx(\$[^/]+)?\.class$'})
-        if(-not $entries.Count){throw 'Expected upstream pairing class family missing.'}
-        foreach($entry in $entries){$entry.Delete()}
+        foreach($family in @('PairingConnectionCtx','SslUtils')){
+            $classPath='io/github/muntashirakon/adb/'+$family
+            if($null -eq $archive.GetEntry($classPath+'.class')){throw "Expected upstream $family class missing."}
+            $entries=@($archive.Entries|Where-Object {$_.FullName -match ('^'+$classPath+'(\$[^/]+)?\.class$')})
+            foreach($entry in $entries){$entry.Delete()}
+        }
     } finally {$archive.Dispose()}
     $libs[0]=$filteredAdb
     $assetRoot=Join-Path $buildRoot 'assets'
@@ -85,7 +111,7 @@ Invoke-VivoPortableBuild -InstanceId $InstanceId -Body ({
     Copy-Item -LiteralPath $androidJar -Destination $packagingAndroidJar
     $unsignedApk=Join-Path $buildRoot 'unsigned.apk'
     $aligned=Join-Path $buildRoot 'aligned.apk'
-    $apk=Join-Path $dist 'vivo-camera-standalone-2.0.apk'
+    $apk=Join-Path $dist $version.Candidate
     Invoke-Checked $aapt @('compile','--dir',(Join-Path $packagingInput 'res'),'-o',(Join-Path $buildRoot 'resources.zip'))
     Invoke-Checked $aapt @('link','-o',$unsignedApk,'--manifest',(Join-Path $packagingInput 'AndroidManifest.xml'),'-I',$packagingAndroidJar,'-A',$assetRoot,(Join-Path $buildRoot 'resources.zip'),'--min-sdk-version','31','--target-sdk-version','36')
     $sources=@((Get-ChildItem -LiteralPath (Join-Path $sourceRoot 'src') -Filter '*.java' -Recurse).FullName)
@@ -120,8 +146,26 @@ Invoke-VivoPortableBuild -InstanceId $InstanceId -Body ({
     $pairConfig=Invoke-Checked $aapt @('dump','xmltree',$apk,'--file','res/xml/pairing_accessibility.xml') -CaptureOutput
     $pairConfig|Set-Content -LiteralPath (Join-Path $dist 'pairing-helper-dump.txt') -Encoding UTF8
     if(($pairConfig -join [Environment]::NewLine) -match 'canRequestFilterKeyEvents|flagRequestFilterKeyEvents'){throw 'Pairing helper must not request key filtering.'}
-    $result=[ordered]@{status='built';product='standalone-controller-current-source';artifact=$apk;bytes=(Get-Item -LiteralPath $apk).Length;sha256=(Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant();instance=$InstanceId;nativeRuns=@($nativeRuns);developmentSignature=(-not $Unsigned);realDataOrKeysAccessed=$false;installed=$false;published=$false;toolchain=$toolchain.Descriptor}
+    if(-not $Unsigned){$apk= & $publishLocalProduct -Context $context -ArtifactPath $apk -Product controller -Status development -ControllerVersion $version.Name}
+    $result=[ordered]@{status='built';product='standalone-controller-current-source';artifact=$apk;bytes=(Get-Item -LiteralPath $apk).Length;sha256=(Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant();instance=$InstanceId;nativeRuns=@($nativeRuns);localPublished=(-not $Unsigned);developmentSignature=(-not $Unsigned);realDataOrKeysAccessed=$false;installed=$false;published=$false;toolchain=$toolchain.Descriptor}
     $resultPath=Join-Path $context.instanceRoot 'build\standalone-portable-build-result.json'
     [IO.File]::WriteAllText($resultPath,($result|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+    $buildSucceeded=$true
     [pscustomobject]@{product='standalone';artifact=$apk;result=$resultPath;nativeSteps=$nativeRuns.Count;developmentSignature=(-not $Unsigned)}
+    } finally {
+        $finish= & $finishOwnedBuild -Context $context -NativeRoot $nativeRoot -Succeeded $buildSucceeded
+        if($finish.nativeSettled){
+            if($buildSucceeded){ & $trimCompletedStaging }
+            else {
+                # This fresh GUID tree has no current successful signing consumer.
+                $failedRoot=Assert-PortablePlainPath $buildRoot
+                $parent=Assert-PortablePlainPath (Join-Path $context.instanceRoot 'build/standalone-controller')
+                if([IO.Path]::GetDirectoryName($failedRoot)-ine$parent -or [IO.Path]::GetFileName($failedRoot)-notmatch'^[0-9a-f]{32}$'){throw 'Failed staging leaves the owned build.'}
+                $items=@(Get-ChildItem -LiteralPath $failedRoot -Force -Recurse)
+                if(@($items|Where-Object {($_.Attributes-band[IO.FileAttributes]::ReparsePoint) -or $_.Name-eq'.git'}).Count){throw 'Failed staging contains a link or history.'}
+                Remove-Item -LiteralPath $failedRoot -Recurse -Force
+            }
+        }
+        [IO.File]::WriteAllText((Join-Path $context.instanceRoot 'build/portable-cleanup-result.json'),($finish|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+    }
 }.GetNewClosure())

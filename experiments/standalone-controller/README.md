@@ -1,3 +1,9 @@
-# 独立控制器 2.0
+# 独立控制器 2.1
 
-2.0 使用已接受的 .13 功能基线；本次仅更新版本与目录入口。安装和使用见仓库根 README。独立构建显式传入 JdkPath、SdkPath、WorkRoot，产物为 WorkRoot/dist/vivo-camera-standalone-2.0.apk。固定依赖、完整许可和 LGPL 对应源码包含在 Release 的公开源码包中。
+## 2.1 更新
+
+- 重新配对成功后更新调试身份，并重置自动恢复次数。手动启停会先取消后台恢复。
+- 首页显示无障碍助手、Wi-Fi 授权和端口发现等恢复阶段，失败时显示具体原因。
+- 手动或自动关闭控制界面后移除最近任务卡片。再次使用时从桌面图标打开。
+
+安装和使用见仓库根 README。独立构建显式传入 JdkPath、SdkPath、WorkRoot，产物为 WorkRoot/dist/vivo-camera-standalone-2.1.apk。固定依赖、完整许可和 LGPL 对应源码包含在 Release 的公开源码包中。

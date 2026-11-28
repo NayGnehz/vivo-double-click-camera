@@ -1,5 +1,7 @@
 package local.vivodoubleclick.controller;
 
+import io.github.muntashirakon.adb.AdbAuthenticationFailedException;
+import io.github.muntashirakon.adb.AdbPairingRequiredException;
 import java.io.IOException;
 
 /** libadb 3.1.1 uses InterruptedException for both cancellation and mDNS timeout. */
@@ -21,6 +23,9 @@ final class AdbConnectionRetry {
             return new DiscoveryTimeout((InterruptedException) error);
         return error;
     }
+    static boolean pairingRequired(Exception error) {
+        return error instanceof AdbPairingRequiredException || error instanceof AdbAuthenticationFailedException;
+    }
     static boolean connect(Connect connection, ControllerFlow.Cancellation cancellation, Pause pause) throws Exception {
         for (int attempt=0; attempt<MAX_ATTEMPTS; attempt++) {
             cancellation.check();
@@ -28,7 +33,7 @@ final class AdbConnectionRetry {
                 if (connection.run()) return true;
             } catch (Exception raw) {
                 Exception error = classify(raw);
-                if (error instanceof InterruptedException || attempt == MAX_ATTEMPTS-1) throw error;
+                if (error instanceof InterruptedException || pairingRequired(error) || attempt == MAX_ATTEMPTS-1) throw error;
             }
             if (attempt<MAX_ATTEMPTS-1) { cancellation.check(); pause.run(); }
         }

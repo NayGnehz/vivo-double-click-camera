@@ -5,6 +5,8 @@ $sourceRoot=$PSScriptRoot
 . (Join-Path $PSScriptRoot 'scripts\PortablePaths.ps1')
 $layout=Get-VivoPortableContext -InstanceId $InstanceId
 $toolchain=Resolve-VivoAndroidToolchain -Context $layout -Jdk $Jdk -AndroidSdk $AndroidSdk
+$publishLocalProduct=${function:Publish-VivoLocalProduct}.GetNewClosure()
+$finishOwnedBuild=${function:Complete-VivoOwnedBuild}.GetNewClosure()
 Invoke-VivoPortableBuild -InstanceId $InstanceId -Body ({
     param($context)
     Import-Module $toolchain.NativeModule -Force
@@ -20,6 +22,8 @@ Invoke-VivoPortableBuild -InstanceId $InstanceId -Body ({
         $nativeRuns.Add($result)
         if($result.ExitCode -ne 0){throw ('Portable core step failed: '+$Step+'; inspect '+$result.LogRoot)}
     }
+    $buildSucceeded=$false
+    try {
     $java=Join-Path $toolchain.Jdk 'bin\java.exe'
     $javac=Join-Path $toolchain.Jdk 'bin\javac.exe'
     $jar=Join-Path $toolchain.Jdk 'bin\jar.exe'
@@ -34,8 +38,19 @@ Invoke-VivoPortableBuild -InstanceId $InstanceId -Body ({
     Invoke-CoreTool $jar @('cf',$compiled,'-C',$classes,'.') '04-jar'
     $output=Join-Path $candidate 'vivo-camera.jar'
     Invoke-CoreTool $java @('-cp',$d8,'com.android.tools.r8.D8','--min-api','26','--lib',$androidJar,'--output',$output,$compiled) '05-dex'
-    $result=[ordered]@{status='built';product='accepted-core-1.0-source';artifact=$output;bytes=(Get-Item -LiteralPath $output).Length;sha256=(Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant();instance=$InstanceId;nativeRuns=@($nativeRuns);toolchain=$toolchain.Descriptor;installed=$false;published=$false;realDataOrKeysAccessed=$false}
+    $output= & $publishLocalProduct -Context $context -ArtifactPath $output -Product core -Status development
+    $result=[ordered]@{status='built';product='accepted-core-1.0-source';artifact=$output;bytes=(Get-Item -LiteralPath $output).Length;sha256=(Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash.ToLowerInvariant();instance=$InstanceId;nativeRuns=@($nativeRuns);toolchain=$toolchain.Descriptor;installed=$false;localPublished=$true;published=$false;realDataOrKeysAccessed=$false}
     $resultPath=Join-Path $work 'portable-build-result.json'
     [IO.File]::WriteAllText($resultPath,($result|ConvertTo-Json -Depth 8),[Text.UTF8Encoding]::new($false))
+    $buildSucceeded=$true
     [pscustomobject]@{product='core';artifact=$output;result=$resultPath;nativeSteps=$nativeRuns.Count}
+    } finally {
+        $finish= & $finishOwnedBuild -Context $context -NativeRoot $nativeRoot -Succeeded $buildSucceeded
+        if($finish.nativeSettled){
+            # A packaging JAR is recreated from retained classes, never from dependencies.
+            $temporaryJar=Assert-PortablePlainPath (Join-Path $context.instanceRoot 'build/core/classes.jar')
+            if(Test-Path -LiteralPath $temporaryJar -PathType Leaf){Remove-Item -LiteralPath $temporaryJar -Force}
+        }
+        [IO.File]::WriteAllText((Join-Path $context.instanceRoot 'build/portable-cleanup-result.json'),($finish|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+    }
 }.GetNewClosure())

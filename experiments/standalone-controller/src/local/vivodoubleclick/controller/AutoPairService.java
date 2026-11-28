@@ -17,7 +17,6 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
-import java.io.IOException;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -50,6 +49,7 @@ public final class AutoPairService extends AccessibilityService {
         @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
             if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) networkReady(network);
         }
+        @Override public void onLost(Network network) { RecoveryScheduler.prerequisitesChanged(AutoPairService.this); }
         private void networkReady(Network network) {
             RecoveryScheduler.onNetworkAvailable(AutoPairService.this, network);
             if (recovery != null) recovery.request();
@@ -68,16 +68,17 @@ public final class AutoPairService extends AccessibilityService {
     }
     void updateWorkState() {
         if (!connected) return;
-        boolean working = AccessibilityWorkPolicy.needsWindowEvents(PairingSession.isActive(), WifiApprovalSession.active());
+        boolean approving = WifiApprovalSession.active();
         // A zero event mask makes this service ineligible for event delivery. Keep
         // a minimal valid subscription; idle callbacks never retrieve a window.
-        int events = AccessibilityWorkPolicy.eventMask(working);
+        int events = AccessibilityWorkPolicy.eventMask(PairingSession.isActive(), approving);
         if (events != configuredEvents) {
             AccessibilityServiceInfo info = getServiceInfo();
             if (info != null) {
                 info.eventTypes = events;
                 info.packageNames = new String[]{SETTINGS, "com.android.systemui"};
-                info.flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+                info.flags = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+                        | (approving ? AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS : 0);
                 info.notificationTimeout = 150;
                 setServiceInfo(info);
                 configuredEvents = events;
@@ -94,12 +95,30 @@ public final class AutoPairService extends AccessibilityService {
         }
         main.removeCallbacks(scanTask);
         if (PairingSession.isActive() || WifiApprovalSession.active()) main.post(scanTask);
+        long token = WifiApprovalSession.activeToken();
+        if (token != approvalToken) {
+            approvalToken = token;
+            main.removeCallbacks(approvalProbe);
+            if (token != 0) {
+                main.postDelayed(approvalProbe, 500);
+                main.postDelayed(approvalProbe, 1_500);
+            }
+        }
     }
     private Resources settingsResources;
     private final Runnable scanTask = this::scan;
+    private long approvalToken;
+    private final Runnable approvalProbe = () -> {
+        if (connected && WifiApprovalSession.activeToken() == approvalToken) approvalUi.scan();
+    };
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
+        if (connected) {
+            updateWorkState();
+            recovery.request();
+            return;
+        }
         try { settingsResources = getPackageManager().getResourcesForApplication(SETTINGS); }
         catch (Exception unavailable) { settingsResources = null; }
         connected = true;
@@ -111,6 +130,7 @@ public final class AutoPairService extends AccessibilityService {
         else registerReceiver(unlocked, new IntentFilter(Intent.ACTION_USER_PRESENT));
         unlockRegistered = true;
         PairingSession.attach(this);
+        RecoveryScheduler.prerequisitesChanged(this);
         updateWorkState();
         RecoveryScheduler.schedule(this);
         recovery.request();
@@ -133,13 +153,12 @@ public final class AutoPairService extends AccessibilityService {
     }
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (!connected || event == null
-                || !AccessibilityWorkPolicy.needsWindowEvents(PairingSession.isActive(), WifiApprovalSession.active())) return;
+        if (!connected || event == null) return;
         String owner = event.getPackageName() == null ? "" : event.getPackageName().toString();
+        boolean windowsChanged = event.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED;
         if (!(PairingSession.isActive() && SETTINGS.equals(owner))
-                && !(WifiApprovalSession.active() && WifiApprovalUi.packageAllowed(owner))) return;
-        main.removeCallbacks(scanTask);
-        main.postDelayed(scanTask, 100);
+                && !(WifiApprovalSession.active() && (windowsChanged || WifiApprovalUi.packageAllowed(owner)))) return;
+        if (!main.hasCallbacks(scanTask)) main.postDelayed(scanTask, 100);
     }
 
     private void scan() {
@@ -193,22 +212,18 @@ public final class AutoPairService extends AccessibilityService {
         }
         final android.content.Context app = getApplicationContext();
         Thread worker = new Thread(() -> {
-            LocalAdbManager manager = null;
-            boolean success = false;
             try {
-                if (!PairingSession.isCurrent(token)) return;
-                manager = new LocalAdbManager(app);
-                if (PairingSession.isCurrent(token))
-                    success = manager.pairLocal(credentials.port, credentials.code);
+                IdentityStore.Identity identity = ControllerRuntime.pair(app, credentials.port, credentials.code, () -> {
+                    if (!PairingSession.isCurrent(token)) throw new InterruptedException("Pairing expired");
+                });
+                PairingSession.complete(token, identity);
             } catch (Exception failure) {
                 // Do not log, persist, or display exception data from the credential exchange.
+                PairingSession.finish(token, "failed",
+                        "配对未完成。请确认无线调试已开启，并重新打开系统配对码窗口后再试。", false);
             } finally {
-                if (manager != null) try { manager.close(); } catch (IOException ignored) { }
                 IN_FLIGHT.set(false);
             }
-            PairingSession.finish(token, success ? "success" : "failed",
-                    success ? "配对成功，助手已回到待机。可以启动双击相机。"
-                            : "配对未完成。请确认无线调试已开启，并重新打开系统配对码窗口后再试。", success);
         }, "vivo-local-pair");
         worker.setDaemon(true);
         worker.start();
@@ -334,14 +349,30 @@ public final class AutoPairService extends AccessibilityService {
 
     @Override public void onInterrupt() { }
 
-    @Override public void onDestroy() {
+    private void disconnect() {
+        if (!connected) return;
         connected = false;
-        if (recovery != null) recovery.close();
+        recovery.close();
+        recovery = null;
         if (live.get() == this) live.clear();
         if (networkRegistered && connectivity != null) connectivity.unregisterNetworkCallback(networkCallback);
         if (unlockRegistered) unregisterReceiver(unlocked);
+        networkRegistered = false;
+        unlockRegistered = false;
+        configuredEvents = -1;
+        approvalToken = 0;
         main.removeCallbacksAndMessages(null);
         PairingSession.detach(this);
+        RecoveryScheduler.prerequisitesChanged(this);
+    }
+
+    @Override public boolean onUnbind(Intent intent) {
+        disconnect();
+        return super.onUnbind(intent);
+    }
+
+    @Override public void onDestroy() {
+        disconnect();
         super.onDestroy();
     }
 }

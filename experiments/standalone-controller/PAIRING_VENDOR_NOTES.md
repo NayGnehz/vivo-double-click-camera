@@ -10,7 +10,7 @@ The upstream SPDX license (`GPL-3.0-or-later OR Apache-2.0`) is retained. This
 application uses the Apache-2.0 option. Existing third-party source and license
 notices remain applicable.
 
-Local changes are limited to this class:
+Local changes to this class:
 
 - TCP connect timeout: 5 seconds. Socket and TLS read timeout: 10 seconds.
 - Overall pairing I/O deadline: 20 seconds. A daemon watchdog closes the raw
@@ -35,6 +35,12 @@ The normal `AbsAdbConnectionManager.pair(...)` path uses this replacement.
 Build packaging must omit the original `PairingConnectionCtx.class` and all
 `PairingConnectionCtx$*.class` entries from the libadb dependency to avoid
 duplicate definitions.
+
+`SslUtils.java` supplies the other local replacement. The pinned upstream helper
+caches the first client identity for the process. This replacement creates a
+platform TLS 1.3 context for the identity selected by each connection or pairing
+attempt and preserves the library's local ADB peer trust policy. The build also
+removes the upstream `SslUtils` class and its nested classes from the dependency.
 
 Validation: the replacement compiles with Java 8 language compatibility
 against the actual libadb 3.1.1 dependencies and Android SDK. Host-side socket
